@@ -34,9 +34,10 @@ class ProjectControllerMixin:
             'mu_gamma_fine_im', 'mu_Z_re', 'mu_Z_im', 'mu_Z_H_re_agm',
             'mu_Z_H_im_agm', 'band_re_agm', 'band_im_agm', 'res_re', 'res_im',
             'res_H_re', 'res_H_im', 'out_scores', 'N_peaks', 'out_gamma_fit',
-            'gamma_fit_tot', 'Gaussian', 'peak_components', 'peak_results',
+            'gamma_fit_tot', 'Gaussian', 'peak_components', 'peak_results', 'manual_peak_specs',
             'peak_method', 'peak_count_mode', 'peak_analysis_complete',
-            'peak_total_resistance_ohm', 'num_vectors', 'column_headings', 'df'
+            'peak_total_resistance_ohm', 'peak_fit_rmse_ohm', 'peak_fit_r_squared',
+            'num_vectors', 'column_headings', 'df'
         )
 
     def _entry_to_project_record(self, entry):

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Main-window state initialization and Qt signal wiring."""
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from ..infrastructure.parallel_fitting import FitProcessManager
 from ..infrastructure.peak_fitting import PeakProcessManager
@@ -15,6 +15,8 @@ def initialize_window_state(self):
     # Initialize the generated widget tree before creating state that reads it.
     self.ui = layout.Ui_MainWindow()
     self.ui.setupUi(self)
+    from .branding import application_icon
+    self.setWindowIcon(application_icon())
 
     # No spectrum is active until a file or project is loaded.
     self.data = None
@@ -69,6 +71,7 @@ def initialize_window_state(self):
     }
     self._peak_comp_canvas = None
     self._peak_comp_hover_last = None
+    self._peak_undo_stack = []
 
     # Kramers-Kronig (lin-KK) settings cache
     self.kk_settings = {
@@ -193,6 +196,11 @@ def connect_window_signals(self):
         self.ui.peak_results_table.itemChanged.connect(self._on_peak_result_item_changed)
     if hasattr(self.ui, 'show_peak_comp'):
         self.ui.show_peak_comp.clicked.connect(lambda: self.plotting_callback('Peak_comparison'))
+
+    # Undo the latest add/edit/delete/rename operation in Peak Analysis.
+    self._peak_undo_shortcut = QtWidgets.QShortcut(QtGui.QKeySequence.Undo, self)
+    self._peak_undo_shortcut.setContext(QtCore.Qt.WindowShortcut)
+    self._peak_undo_shortcut.activated.connect(self.undo_peak_operation)
 
     # default: simple selected
     self._select_run_mode('simple')

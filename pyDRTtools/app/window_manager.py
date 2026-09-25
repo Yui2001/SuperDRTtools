@@ -30,6 +30,8 @@ def open_new_window(project_path=None):
     _OPEN_WINDOWS[key] = window
     window.destroyed.connect(lambda _obj=None, window_key=key: _forget_window(window_key))
     window.show()
+    from .branding import apply_native_window_icon
+    apply_native_window_icon(window)
 
     if project_path:
         window.open_project_from_path(project_path, confirm_replacement=False)

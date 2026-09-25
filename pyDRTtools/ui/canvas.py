@@ -13,11 +13,12 @@ mpl.rcParams['mathtext.bf'] = 'Arial:bold'
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy import absolute, angle
-from PyQt5 import QtGui, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from ..services.eis_state import _safe_kk_residual_max
+from ..algorithms.peak_analysis import gaussian_component
 
 
 class Figure_Canvas(FigureCanvas):
@@ -493,51 +494,186 @@ class Figure_Canvas(FigureCanvas):
             )
             components = list(getattr(entry, 'peak_components', []) or [])
             results = list(getattr(entry, 'peak_results', []) or [])
-            if components and str(getattr(entry, 'peak_method', 'separate')).lower() != 'combine':
+            self._peak_component_lines = []
+            if components:
                 colors = plt.get_cmap('tab20')(np.linspace(0.0, 1.0, max(2, len(components))))
                 for index, component in enumerate(components):
                     name = (
                         str(results[index].get('name', f'Peak {index + 1}'))
                         if index < len(results) else f'Peak {index + 1}'
                     )
-                    self.axes.semilogx(
+                    line, = self.axes.semilogx(
                         entry.out_tau_vec,
                         component,
                         color=colors[index],
                         linewidth=2,
                         label=name,
+                        picker=5,
                     )
-                self.axes.legend(frameon=False, fontsize=10, loc='best')
-            elif components:
-                self.axes.semilogx(
-                    entry.out_tau_vec,
-                    np.asarray(entry.gamma_fit_tot, dtype=float),
-                    color='green',
-                    linewidth=2,
-                    label='Combined peak fit',
-                )
+                    line.set_gid(f'peak-result:{index}')
+                    self._peak_component_lines.append(line)
+                total_fit = np.asarray(getattr(entry, 'gamma_fit_tot', []), dtype=float).reshape(-1)
+                if total_fit.size == np.asarray(entry.out_tau_vec).size:
+                    self.axes.semilogx(
+                        entry.out_tau_vec,
+                        total_fit,
+                        color='#E69F00',
+                        linestyle='--',
+                        linewidth=2.4,
+                        label='Total peak fit',
+                        zorder=9,
+                    )
                 self.axes.legend(frameon=False, fontsize=10, loc='best')
             else:
                 # Backward-compatible rendering for projects created before
                 # structured peak results were introduced.
                 fitted = getattr(entry, 'out_gamma_fit', [])
-                if isinstance(fitted, (list, tuple)) and len(fitted) == entry.N_peaks:
+                if (
+                    isinstance(fitted, (list, tuple))
+                    and len(fitted) > 0
+                    and len(fitted) == entry.N_peaks
+                ):
                     colors = plt.get_cmap('tab20')(np.linspace(0.0, 1.0, max(2, entry.N_peaks)))
                     for index in range(entry.N_peaks):
                         self.axes.semilogx(
                             entry.out_tau_vec, fitted[index], color=colors[index], linewidth=2
                         )
-                else:
-                    self.axes.semilogx(entry.out_tau_vec, fitted, color='green', linewidth=2)
+                    legacy_total = np.sum(np.vstack(fitted), axis=0)
+                    self.axes.semilogx(
+                        entry.out_tau_vec,
+                        legacy_total,
+                        color='#E69F00',
+                        linestyle='--',
+                        linewidth=2.4,
+                        label='Total peak fit',
+                        zorder=9,
+                    )
+                elif np.asarray(fitted).size == np.asarray(entry.out_tau_vec).size:
+                    self.axes.semilogx(
+                        entry.out_tau_vec,
+                        fitted,
+                        color='#E69F00',
+                        linestyle='--',
+                        linewidth=2.4,
+                        label='Total peak fit',
+                    )
+                if len(self.axes.lines) > 1:
+                    self.axes.legend(frameon=False, fontsize=10, loc='best')
             y_min = 0
-            y_max = max(entry.gamma)
+            total_fit = np.asarray(getattr(entry, 'gamma_fit_tot', []), dtype=float).reshape(-1)
+            finite_total = total_fit[np.isfinite(total_fit)]
+            y_max = max(
+                float(np.nanmax(np.asarray(entry.gamma, dtype=float))),
+                float(np.max(finite_total)) if finite_total.size else 0.0,
+            )
 
+        preview_ymax = self._add_manual_peak_previews(entry)
+        if np.isfinite(preview_ymax):
+            y_max = max(float(y_max), float(preview_ymax))
         self.axes.set_xlabel(r'$\tau/s$')
         self.axes.set_ylabel(r'$\gamma( \tau)/\Omega$')
         self.axes.set_ylim([y_min, 1.1 * y_max])
         self.axes.set_xlim([min(entry.out_tau_vec), max(entry.out_tau_vec)])
         if entry.method == 'peak':
             self._add_peak_annotations(entry, float(y_max))
+            self._add_peak_fit_summary(entry)
+
+    def _add_peak_fit_summary(self, entry):
+        """Show an unambiguous summary of the total peak-model fit."""
+        try:
+            count = int(getattr(entry, 'N_peaks', 0) or 0)
+            rmse = float(getattr(entry, 'peak_fit_rmse_ohm'))
+            r_squared = float(getattr(entry, 'peak_fit_r_squared'))
+        except (AttributeError, TypeError, ValueError):
+            return
+        try:
+            gamma = np.asarray(getattr(entry, 'gamma', []), dtype=float)
+            peak_height = float(np.nanmax(np.abs(gamma)))
+            relative_rmse = 100.0 * rmse / peak_height if peak_height > 0 else float('nan')
+        except Exception:
+            relative_rmse = float('nan')
+        total_resistance = getattr(entry, 'peak_total_resistance_ohm', None)
+        if total_resistance is None:
+            total_resistance = sum(float(peak.get('resistance_ohm', 0.0))
+                                   for peak in getattr(entry, 'peak_results', []) or [])
+        quality = (
+            f'Fitted peak count: {count}\n'
+            f'Total peak resistance: {float(total_resistance):.4g} $\\Omega$\n'
+            f'DRT fit RMSE: {rmse:.3g} $\\Omega$'
+        )
+        if np.isfinite(relative_rmse):
+            quality += f' ({relative_rmse:.2f}% of max $\\gamma$)'
+        if np.isfinite(r_squared):
+            quality += f'\nFit $R^2$: {r_squared:.4f}'
+        self._peak_summary_artist = self.axes.text(
+            0.015,
+            0.985,
+            quality,
+            transform=self.axes.transAxes,
+            ha='left',
+            va='top',
+            fontsize=8.5,
+            color='#3A3A3C',
+            bbox={
+                'boxstyle': 'round,pad=0.3',
+                'facecolor': 'white',
+                'edgecolor': '#D2D2D7',
+                'alpha': 0.82,
+            },
+            zorder=20,
+        )
+
+    def _add_manual_peak_previews(self, entry):
+        """Draw pending user-defined peaks before the next constrained fit."""
+        specs = [
+            dict(item) for item in list(getattr(entry, 'manual_peak_specs', []) or [])
+            if bool(item.get('enabled', True)) and bool(item.get('pending', False))
+        ]
+        self._manual_peak_preview_lines = []
+        self._manual_peak_annotations = []
+        if not specs:
+            return float('-inf')
+        tau = np.asarray(getattr(entry, 'out_tau_vec', []), dtype=float).reshape(-1)
+        if tau.size == 0 or not np.all(np.isfinite(tau)) or np.any(tau <= 0):
+            return float('-inf')
+
+        colors = plt.get_cmap('tab20')(np.linspace(0.0, 1.0, max(2, len(specs))))
+        ymax = float('-inf')
+        for index, spec in enumerate(specs):
+            try:
+                tau_s = float(spec.get('tau_s'))
+                height = float(spec.get('height_ohm'))
+                fwhm = float(spec.get('fwhm_decades', 0.35))
+                component = gaussian_component(tau, height, np.log10(tau_s), fwhm)
+            except Exception:
+                continue
+            name = str(spec.get('name') or f'Manual Peak {index + 1}')
+            line, = self.axes.semilogx(
+                tau,
+                component,
+                linestyle='--',
+                linewidth=1.8,
+                alpha=0.78,
+                color=colors[index],
+                label=f'{name} (preview)',
+                picker=5,
+                zorder=8,
+            )
+            line.set_gid(f"manual-peak:{spec.get('peak_id', index)}")
+            self._manual_peak_preview_lines.append(line)
+            annotation = self.axes.annotate(
+                f'{name}\ntau={tau_s:.3e} s', xy=(tau_s, height),
+                xytext=(0, 14), textcoords='offset points', ha='center',
+                va='bottom', fontsize=8.5,
+                bbox=self._peak_card_style(),
+                arrowprops={'arrowstyle': '-', 'color': colors[index]},
+                picker=True, zorder=30)
+            annotation.set_gid(f"manual-peak:{spec.get('peak_id', index)}")
+            self._manual_peak_annotations.append(annotation)
+            ymax = max(ymax, float(np.nanmax(component)))
+        if self._manual_peak_preview_lines:
+            self.axes.legend(frameon=False, fontsize=10, loc='best')
+        return ymax
 
     def _add_peak_annotations(self, entry, y_max):
         """Place compact, pickable result labels beside fitted peak maxima."""
@@ -572,19 +708,119 @@ class Figure_Canvas(FigureCanvas):
                 va='top' if offset_y < 0 else 'bottom',
                 fontsize=8.5,
                 color='#1D1D1F',
-                bbox={
-                    'boxstyle': 'round,pad=0.3',
-                    'facecolor': 'white',
-                    'edgecolor': colors[index],
-                    'alpha': 0.88,
-                },
+                bbox=self._peak_card_style(),
                 arrowprops={'arrowstyle': '-', 'color': colors[index], 'linewidth': 0.9},
                 annotation_clip=True,
                 picker=True,
+                zorder=30,
             )
             annotation.set_gid(f'peak-result:{index}')
             annotations.append(annotation)
         self._peak_annotations = annotations
+
+    @staticmethod
+    def _peak_card_style():
+        return {'boxstyle': 'round,pad=0.35', 'facecolor': '#F4F5F7',
+                'edgecolor': 'none', 'linewidth': 0, 'alpha': 1.0}
+
+    def _peak_cards(self):
+        return list(getattr(self, '_peak_annotations', []) or []) + list(
+            getattr(self, '_manual_peak_annotations', []) or [])
+
+    def set_curve_focus(self, enabled):
+        """Temporarily lift data curves and fade annotations, preserving styles."""
+        state = getattr(self, '_curve_focus_state', None)
+        if not enabled:
+            if state is not None:
+                for artist, zorder in state['lines']:
+                    artist.set_zorder(zorder)
+                for artist, alpha in state['information']:
+                    artist.set_alpha(alpha)
+                self._curve_focus_state = None
+                app = QtWidgets.QApplication.instance()
+                if app is not None:
+                    app.removeEventFilter(self)
+                self.draw_idle()
+            return
+        if state is not None:
+            return
+        information = list(self.axes.texts)
+        for text in self.axes.texts:
+            patch = text.get_bbox_patch()
+            if patch is not None:
+                information.append(patch)
+            arrow = getattr(text, 'arrow_patch', None)
+            if arrow is not None:
+                information.append(arrow)
+        legend = self.axes.get_legend()
+        if legend is not None:
+            information.extend(legend.findobj())
+        information = list(dict.fromkeys(information))
+        lines = [line for line in self.axes.lines if line.get_visible()]
+        state = {'lines': [(line, line.get_zorder()) for line in lines],
+                 'information': [(artist, artist.get_alpha()) for artist in information]}
+        self._curve_focus_state = state
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+        top = max((artist.get_zorder() for artist in self.axes.get_children()), default=30) + 10
+        for line, zorder in state['lines']:
+            line.set_zorder(top + zorder)
+        for artist, alpha in state['information']:
+            artist.set_alpha(0.3 * (1.0 if alpha is None else alpha))
+        self.draw_idle()
+
+    def eventFilter(self, watched, event):
+        if (getattr(self, '_curve_focus_state', None) is not None
+                and event.type() == QtCore.QEvent.MouseButtonPress
+                and hasattr(event, 'globalPos')
+                and not self.rect().contains(self.mapFromGlobal(event.globalPos()))):
+            self.set_curve_focus(False)
+        return super().eventFilter(watched, event)
+
+    def handle_curve_focus_click(self, event):
+        """Return True when a left click targets a visible data curve."""
+        if getattr(getattr(self, 'toolbar', None), 'mode', ''):
+            self.set_curve_focus(False)
+            return False
+        focused = getattr(self, '_curve_focus_state', None) is not None
+        if (getattr(event, 'button', None) == 1 and event.inaxes is self.axes
+                and (focused or self.peak_card_at_event(event) is None)):
+            for line in self.axes.lines:
+                if line.get_visible() and line.contains(event)[0]:
+                    self.set_curve_focus(True)
+                    return True
+        self.set_curve_focus(False)
+        return False
+
+    def peak_card_at_event(self, event, cycle=False):
+        """Hit-test card backgrounds (not arrows) in visual stacking order."""
+        if event.x is None or event.y is None:
+            return None
+        renderer = self.get_renderer()
+        hits = []
+        for card in sorted(self._peak_cards(), key=lambda item: item.get_zorder(), reverse=True):
+            card.update_positions(renderer)
+            card.update_bbox_position_size(renderer)
+            if card.get_bbox_patch().get_window_extent(renderer).contains(event.x, event.y):
+                hits.append(card)
+        if not hits:
+            return None
+        selected = hits[0]
+        previous = getattr(self, '_last_peak_card_click', None)
+        if cycle and previous and len(hits) > 1:
+            x, y, last = previous
+            if abs(event.x - x) <= 4 and abs(event.y - y) <= 4 and last in hits:
+                selected = hits[(hits.index(last) + 1) % len(hits)]
+        if cycle:
+            self._last_peak_card_click = (event.x, event.y, selected)
+        return selected
+
+    def raise_peak_card(self, card):
+        cards = sorted(self._peak_cards(), key=lambda item: item.get_zorder())
+        for index, item in enumerate([item for item in cards if item is not card] + [card]):
+            item.set_zorder(30 + index)
+        self.draw_idle()
 
     def Peak_comparison(self, labels, series, y_lim=None):
         """Plot resistance contributions for named peaks across files."""

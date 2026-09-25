@@ -66,5 +66,5 @@ setuptools.setup(
     # refactor while preserving the public ``pyDRTtools`` package.
     packages=setuptools.find_packages(include=['pyDRTtools', 'pyDRTtools.*']),
     include_package_data=True,
-    package_data={'pyDRTtools': ['EIS data/*']},  # Specify package data
+    package_data={'pyDRTtools': ['EIS data/*', 'assets/*.ico', 'assets/*.png']},
 )

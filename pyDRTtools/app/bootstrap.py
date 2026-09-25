@@ -17,7 +17,10 @@ def launch_gui():
     except Exception:
         pass
 
+    from .branding import configure_application_identity, configure_process_identity
+    configure_process_identity()
     app = QtWidgets.QApplication([])
+    configure_application_identity(app)
     try:
         apply_flat_theme(app)
     except Exception:

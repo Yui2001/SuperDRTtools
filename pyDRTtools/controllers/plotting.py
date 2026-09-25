@@ -67,11 +67,19 @@ class PlotControllerMixin:
                 self._apply_eis_selection_highlight(fig)
             except Exception:
                 pass
-        elif plot_to_show == 'DRT_data' and list(getattr(self.data, 'peak_results', []) or []):
+        elif plot_to_show == 'DRT_data':
             try:
-                fig.mpl_connect('pick_event', self._on_peak_annotation_pick)
+                fig.mpl_connect('button_press_event', self._on_drt_peak_button_press)
+                fig.mpl_connect('motion_notify_event', self._on_peak_label_motion)
+                fig.mpl_connect('button_release_event', self._on_peak_label_release)
+                fig.mpl_connect('key_press_event', self._on_peak_drag_key)
             except Exception:
                 pass
+            if list(getattr(self.data, 'peak_results', []) or []):
+                try:
+                    fig.mpl_connect('pick_event', self._on_peak_annotation_pick)
+                except Exception:
+                    pass
         self.ui.plot_panel.show()
 
     def _clear_plot_panel(self):
@@ -103,6 +111,8 @@ class PlotControllerMixin:
         object deletion until Qt returns to its event loop.
         """
         old_canvas = getattr(self, '_current_canvas', None)
+        if hasattr(self, '_cancel_peak_label_drag'):
+            self._cancel_peak_label_drag()
         old_proxy = getattr(self, '_current_proxy', None)
         scene = getattr(self, '_current_scene', None)
         selector = getattr(self, '_eis_rect_selector', None)

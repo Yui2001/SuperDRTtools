@@ -263,7 +263,7 @@ rules.
 SuperDRTtools can be packaged as a Windows executable with PyInstaller:
 
 ```bash
-python -m PyInstaller --noconfirm --clean --windowed --add-data "launchImg/launch.png;launchImg" --splash launchImg\launch.png --onefile --name SuperDRTtools launch.py
+python -m PyInstaller --noconfirm --clean --windowed --add-data "launchImg/launch.png;launchImg" --add-data "pyDRTtools/assets;pyDRTtools/assets" --icon pyDRTtools/assets/superdrttools.ico --splash launchImg\launch.png --onefile --name SuperDRTtools launch.py
 ```
 
 For the smaller production build, use the separately maintained optimized

@@ -10,6 +10,8 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
+from .spreadsheet_text import csv_text_cell
+
 
 PEAK_EXPORT_COLUMNS = (
     'File',
@@ -28,12 +30,12 @@ _REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 _PACKAGE_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 
 
-def peak_export_rows(display_name, entry):
+def peak_export_rows(display_name, entry, protect_csv_text=False):
     """Return all serializable metrics attached to one analyzed spectrum."""
     rows = []
     for index, result in enumerate(list(getattr(entry, 'peak_results', []) or [])):
         rows.append((
-            str(display_name),
+            csv_text_cell(display_name) if protect_csv_text else str(display_name),
             str(result.get('name', f'Peak {index + 1}')),
             _finite_number(result.get('tau_s')),
             _finite_number(result.get('frequency_hz')),
@@ -52,7 +54,7 @@ def write_peak_csv(path, display_name, entry):
     with open(path, 'w', newline='', encoding='utf-8-sig') as stream:
         writer = csv.writer(stream)
         writer.writerow(PEAK_EXPORT_COLUMNS)
-        writer.writerows(peak_export_rows(display_name, entry))
+        writer.writerows(peak_export_rows(display_name, entry, protect_csv_text=True))
     return path
 
 

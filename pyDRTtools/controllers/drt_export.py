@@ -7,6 +7,8 @@ import numpy as np
 from PyQt5 import QtWidgets
 from PyQt5.QtWidgets import QFileDialog
 
+from ..services.spreadsheet_text import csv_text_cell
+
 
 class DRTExportControllerMixin:
     """Own the drt export GUI workflow."""
@@ -207,7 +209,9 @@ class DRTExportControllerMixin:
             # X grid in log space for interpolation when needed
             lx0 = np.log10(tau0)
 
-            names = [os.path.splitext(os.path.basename(k))[0] for k in fitted_keys]
+            # Use the names visible in the Files panel, including Rename.
+            names = [self._display_name_for_key(k) for k in fitted_keys]
+            csv_names = [csv_text_cell(name) for name in names]
 
             if merged_type.currentIndex() == 0:
                 # Matrix: header + tau + each gamma column
@@ -246,7 +250,7 @@ class DRTExportControllerMixin:
 
                 with open(path, 'w', newline='') as f:
                     w = csv.writer(f)
-                    w.writerow(['tau'] + names)
+                    w.writerow(['tau'] + csv_names)
                     for i in range(tau0.size):
                         row = [tau0[i]] + [float(c[i]) for c in cols]
                         w.writerow(row)
@@ -269,7 +273,7 @@ class DRTExportControllerMixin:
                 with open(path, 'w', newline='') as f:
                     w = csv.writer(f)
                     # mimic merge_DRT_三列.py style: no header row
-                    for name, e in zip(names, fitted_entries):
+                    for name, e in zip(csv_names, fitted_entries):
                         g = _get_gamma_for_export(e)
                         if g is None:
                             continue

@@ -5,6 +5,8 @@ import csv
 import os
 import numpy as np
 from PyQt5 import QtWidgets
+
+from ..services.spreadsheet_text import csv_text_cell
 from PyQt5.QtWidgets import QFileDialog
 from ..services.eis_state import _get_entry_raw_arrays
 
@@ -240,7 +242,7 @@ class EISExportControllerMixin:
         for payload in payloads:
             header_1.extend(block_header_1)
             second = list(block_header_2)
-            second[0] = payload['name']
+            second[0] = csv_text_cell(payload['name'])
             header_2.extend(second)
 
         block_width = len(block_header_1)
@@ -255,7 +257,7 @@ class EISExportControllerMixin:
                     if row_index >= int(payload['freq'].size):
                         merged_row.extend([''] * block_width)
                         continue
-                    merged_row.append(payload['name'])
+                    merged_row.append(csv_text_cell(payload['name']))
                     for _, columns in groups:
                         for _, field in columns:
                             values = payload.get(field, [])
