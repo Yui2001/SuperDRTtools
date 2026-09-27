@@ -15,6 +15,7 @@ References:
 import numpy as np
 import sys
 import re
+from io import StringIO
 from numpy import log, log10, sqrt
 import pandas as pd
 from math import pi
@@ -83,6 +84,8 @@ class EIS_object(object):
           2) header-based data with columns such as:
              Freq (Hz), Z'(Ohm.cm2), Z''(Ohm.cm2), MOD(Ohm.cm2), Angle(Degree)
           3) CHI-like exported EIS files with metadata before the column header.
+          4) quoted tab-separated tables: Pt., Frequency, Z', Z'', Z', Z''.
+             Point indices are ignored; the first real/imaginary pair is used.
 
         Notes:
           - Z_double_prime stored in this object is the true imaginary part Z''.
@@ -92,12 +95,12 @@ class EIS_object(object):
         """
 
         def _read_text_lines(path):
-            # Try common encodings; errors='ignore' keeps the importer robust.
+            # Decode once, without silently dropping bytes in instrument metadata.
             for enc in ("utf-8-sig", "utf-8", "gbk", "latin1"):
                 try:
-                    with open(path, "r", encoding=enc, errors="ignore") as fh:
+                    with open(path, "r", encoding=enc) as fh:
                         return fh.read().splitlines()
-                except Exception:
+                except UnicodeDecodeError:
                     continue
             with open(path, "r", errors="ignore") as fh:
                 return fh.read().splitlines()
@@ -201,19 +204,19 @@ class EIS_object(object):
 
             return None
 
-        def _numeric_dataframe_from_header(path, lines, header_idx):
+        def _numeric_dataframe_from_header(lines, header_idx):
             sep = _detect_sep(lines[header_idx])
-            df = pd.read_csv(path, skiprows=header_idx, header=0, engine="python", sep=sep, comment="#")
+            df = pd.read_csv(StringIO("\n".join(lines[header_idx:])), header=0, engine="python", sep=sep, comment="#")
             # Drop fully empty columns that can appear after trailing delimiters.
             df = df.dropna(axis=1, how="all")
             return df
 
-        def _numeric_dataframe_no_header(path):
+        def _numeric_dataframe_no_header(lines):
             # Try automatic separator first; fall back to a universal regex separator.
             try:
-                df = pd.read_csv(path, header=None, engine="python", sep=None, comment="#")
+                df = pd.read_csv(StringIO("\n".join(lines)), header=None, engine="python", sep=None, comment="#")
             except Exception:
-                df = pd.read_csv(path, header=None, engine="python", sep=r"[\t,;\s]+", comment="#")
+                df = pd.read_csv(StringIO("\n".join(lines)), header=None, engine="python", sep=r"[\t,;\s]+", comment="#")
             df = df.dropna(axis=1, how="all")
             return df
 
@@ -268,9 +271,9 @@ class EIS_object(object):
         header_idx = _find_header_idx(lines)
 
         if header_idx is not None:
-            df = _numeric_dataframe_from_header(filename, lines, header_idx)
+            df = _numeric_dataframe_from_header(lines, header_idx)
         else:
-            df = _numeric_dataframe_no_header(filename)
+            df = _numeric_dataframe_no_header(lines)
 
         freq, Z_prime, Z_double_prime = _extract_from_dataframe(df)
         return cls(freq, Z_prime, Z_double_prime)
