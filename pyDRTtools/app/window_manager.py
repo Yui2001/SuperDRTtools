@@ -29,7 +29,7 @@ def open_new_window(project_path=None):
     key = id(window)
     _OPEN_WINDOWS[key] = window
     window.destroyed.connect(lambda _obj=None, window_key=key: _forget_window(window_key))
-    window.show()
+    window.showMaximized()
     from .branding import apply_native_window_icon
     apply_native_window_icon(window)
 

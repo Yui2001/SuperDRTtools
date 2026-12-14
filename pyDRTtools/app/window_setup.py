@@ -80,13 +80,6 @@ def initialize_window_state(self):
         'fit_type': 'complex',
     }
 
-    # cache default styles for run-select buttons (so we can restore when not selected)
-    self._run_btn_default_style = {
-        'simple': self.ui.simple_run_button.styleSheet(),
-        'bayesian': self.ui.bayesian_button.styleSheet(),
-        'BHT': self.ui.HT_button.styleSheet(),
-    }
-
 
 def connect_window_signals(self):
     """Connect UI events and initialize GUI-side worker coordination."""
@@ -124,25 +117,25 @@ def connect_window_signals(self):
         pass
 
     # show buttons
-    self.ui.show_EIS.clicked.connect(lambda: self.plotting_callback('EIS_data'))
+    self.ui.show_EIS.clicked.connect(lambda: self._switch_plot('EIS_data'))
     if hasattr(self.ui, 'show_KK_res'):
-        self.ui.show_KK_res.clicked.connect(lambda: self.plotting_callback('KK_residual'))
-    self.ui.show_mag.clicked.connect(lambda: self.plotting_callback('Magnitude'))
-    self.ui.show_phase.clicked.connect(lambda: self.plotting_callback('Phase'))
-    self.ui.show_re.clicked.connect(lambda: self.plotting_callback('Re_data'))
-    self.ui.show_im.clicked.connect(lambda: self.plotting_callback('Im_data'))
+        self.ui.show_KK_res.clicked.connect(lambda: self._switch_plot('KK_residual'))
+    self.ui.show_mag.clicked.connect(lambda: self._switch_plot('Magnitude'))
+    self.ui.show_phase.clicked.connect(lambda: self._switch_plot('Phase'))
+    self.ui.show_re.clicked.connect(lambda: self._switch_plot('Re_data'))
+    self.ui.show_im.clicked.connect(lambda: self._switch_plot('Im_data'))
     self.ui.show_re_res.setText('DRT Residual')
-    self.ui.show_re_res.clicked.connect(lambda: self.plotting_callback('DRT_residual'))
+    self.ui.show_re_res.clicked.connect(lambda: self._switch_plot('DRT_residual'))
     try:
         self.ui.show_im_res.hide()
     except Exception:
         pass
-    self.ui.show_DRT.clicked.connect(lambda: self.plotting_callback('DRT_data'))
-    self.ui.show_score.clicked.connect(lambda: self.plotting_callback('Score'))
+    self.ui.show_DRT.clicked.connect(lambda: self._switch_plot('DRT_data'))
+    self.ui.show_score.clicked.connect(lambda: self._switch_plot('Score'))
     if hasattr(self.ui, 'show_DRT_comp'):
-        self.ui.show_DRT_comp.clicked.connect(lambda: self.plotting_callback('DRT_comparison'))
+        self.ui.show_DRT_comp.clicked.connect(lambda: self._switch_plot('DRT_comparison'))
     if hasattr(self.ui, 'show_DRT_map'):
-        self.ui.show_DRT_map.clicked.connect(lambda: self.plotting_callback('DRT_map'))
+        self.ui.show_DRT_map.clicked.connect(lambda: self._switch_plot('DRT_map'))
 
     # run mode select buttons
     self.ui.simple_run_button.clicked.connect(lambda: self._select_run_mode('simple'))
@@ -195,7 +188,7 @@ def connect_window_signals(self):
     if hasattr(self.ui, 'peak_results_table'):
         self.ui.peak_results_table.itemChanged.connect(self._on_peak_result_item_changed)
     if hasattr(self.ui, 'show_peak_comp'):
-        self.ui.show_peak_comp.clicked.connect(lambda: self.plotting_callback('Peak_comparison'))
+        self.ui.show_peak_comp.clicked.connect(lambda: self._switch_plot('Peak_comparison'))
 
     # Undo the latest add/edit/delete/rename operation in Peak Analysis.
     self._peak_undo_shortcut = QtWidgets.QShortcut(QtGui.QKeySequence.Undo, self)

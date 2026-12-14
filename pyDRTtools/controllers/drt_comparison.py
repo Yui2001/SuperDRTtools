@@ -2,6 +2,7 @@
 """Controller for the drt comparison feature."""
 
 import numpy as np
+import matplotlib as mpl
 from PyQt5 import QtCore, QtGui, QtWidgets
 from ..ui.canvas import Figure_Canvas
 
@@ -45,60 +46,11 @@ class DRTComparisonControllerMixin:
             pass
 
     def _drt_comp_force_redraw(self):
-        """Force an immediate repaint of the DRT comparison plot.
-
-        Because the Matplotlib canvas is embedded inside a QGraphicsView via
-        QGraphicsProxyWidget, canvas.draw()/draw_idle() alone may not flush to
-        the screen immediately. Wheel/resize events often trigger a repaint,
-        which is why alpha changes can appear only after scrolling.
-
-        This method forces BOTH the Matplotlib canvas redraw AND the Qt
-        QGraphicsView/scene repaint.
-        """
+        """Coalesce selection and resize into the same paint on tab entry."""
         canvas = getattr(self, '_drt_comp_canvas', None)
-        if canvas is None:
-            return
-
-        view = getattr(self.ui, 'plot_panel', None)
-        scene = getattr(self, '_drt_comp_scene', None)
-        proxy = getattr(self, '_drt_comp_proxy', None)
-
-        def _do():
-            # 1) redraw matplotlib
-            try:
-                canvas.draw()
-            except Exception:
-                try:
-                    canvas.draw_idle()
-                except Exception:
-                    pass
-
-            # 2) force Qt repaint of the embedded widget + scene + viewport
-            try:
-                if proxy is not None:
-                    proxy.update()
-            except Exception:
-                pass
-            try:
-                if scene is not None:
-                    scene.invalidate(scene.sceneRect(), QtWidgets.QGraphicsScene.AllLayers)
-                    scene.update()
-            except Exception:
-                pass
-            try:
-                if view is not None:
-                    view.viewport().update()
-                    view.viewport().repaint()
-                    view.update()
-                    view.repaint()
-            except Exception:
-                pass
-
-        # Queue repaint to the next Qt event loop tick (important for mpl callbacks)
-        try:
-            QtCore.QTimer.singleShot(0, _do)
-        except Exception:
-            _do()
+        if canvas is not None:
+            canvas.draw_idle()
+            self.ui.plot_panel.viewport().update()
 
     def _on_drt_comp_button_press(self, event):
         """DRT comparison interactions (robust in QGraphicsView embedding).
@@ -162,20 +114,10 @@ class DRTComparisonControllerMixin:
         """Hover tooltip on DRT comparison curves (file, tau, gamma)."""
         ax = getattr(event, 'inaxes', None)
         canvas = getattr(self, '_drt_comp_canvas', None)
-        if ax is None or canvas is None:
-            self._drt_comp_hover_last = None
-            try:
-                QtWidgets.QToolTip.hideText()
-            except Exception:
-                pass
+        if canvas is None:
             return
-
-        if getattr(event, 'xdata', None) is None or getattr(event, 'ydata', None) is None:
-            self._drt_comp_hover_last = None
-            try:
-                QtWidgets.QToolTip.hideText()
-            except Exception:
-                pass
+        if ax is not canvas.axes or event.xdata is None or event.ydata is None:
+            canvas.readout.hide()
             return
 
         ex = getattr(event, 'x', None)
@@ -207,20 +149,10 @@ class DRTComparisonControllerMixin:
         except Exception:
             best = None
 
-        if best is None:
+        if best is None or best[0] > (8 * canvas.device_pixel_ratio) ** 2:
+            canvas.readout.hide()
             return
-
-        d2, ln, idx = best
-        # threshold ~ 8px
-        if d2 > (8.0 * 8.0):
-            if self._drt_comp_hover_last is not None:
-                self._drt_comp_hover_last = None
-                try:
-                    QtWidgets.QToolTip.hideText()
-                except Exception:
-                    pass
-            return
-
+        _, ln, idx = best
         key = None
         try:
             key = ln.get_gid()
@@ -234,16 +166,10 @@ class DRTComparisonControllerMixin:
         except Exception:
             return
 
-        tag = (key, idx)
-        if self._drt_comp_hover_last == tag:
-            return
-        self._drt_comp_hover_last = tag
+        canvas.readout.present(event, fname, [("τ", f"{tau_val:.3e} s"), ("γ", f"{gam_val:.4g} Ω")])
 
-        text = f"File: {fname}\nτ: {tau_val:.3e} s\nγ: {gam_val:.4g} Ω"
-        try:
-            QtWidgets.QToolTip.showText(QtGui.QCursor.pos(), text, self)
-        except Exception:
-            pass
+        x, y = ax.transData.transform((tau_val, gam_val))
+        canvas.readout.show_point(x, y, mpl.colors.to_hex(ln.get_color()))
 
     def _show_drt_comp_context_menu(self):
         """Show right-click context menu on DRT comparison plot."""
@@ -360,10 +286,12 @@ class DRTComparisonControllerMixin:
         pick_end.clicked.connect(lambda: _pick_color(end_edit))
 
         start_row = QtWidgets.QHBoxLayout()
+        start_row.setSpacing(8)
         start_row.addWidget(start_edit)
         start_row.addWidget(pick_start)
 
         end_row = QtWidgets.QHBoxLayout()
+        end_row.setSpacing(8)
         end_row.addWidget(end_edit)
         end_row.addWidget(pick_end)
 

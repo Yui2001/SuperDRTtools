@@ -217,6 +217,7 @@ class ProjectControllerMixin:
                 button.clicked.connect(self._mark_project_dirty)
 
     def _mark_project_dirty(self, *args):
+        self._invalidate_plot_cache()
         if self._project_loading:
             return
         if not self.data_store and not self.current_project_path:

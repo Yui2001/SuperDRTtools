@@ -11,13 +11,78 @@ from ..ui.canvas import Figure_Canvas
 class PlotControllerMixin:
     """Own the plotting GUI workflow."""
 
+    # Only cache views whose interaction state belongs to the canvas.
+    # EIS has a live rectangle selector and comparison views track file selection.
+    _cacheable_plots = {'DRT_data', 'DRT_map', 'KK_residual', 'DRT_residual',
+                        'Magnitude', 'Phase', 'Re_data', 'Im_data', 'Score'}
+
+    def _invalidate_plot_cache(self):
+        for canvas, proxy in getattr(self, '_plot_cache', {}).values():
+            self._delete_plot_widgets(canvas, proxy)
+        self._plot_cache = {}
+        self._plot_context = None
+
+    def _panel_context(self):
+        view = self.ui.plot_panel.viewport()
+        return self.current_file_key, id(self.data), view.size(), view.devicePixelRatioF()
+
+    def _switch_plot(self, plot_to_show):
+        """Only explicit tab clicks may reuse a rendered chart."""
+        viewport = self.ui.plot_panel.viewport()
+        context = self._panel_context()
+        if context != getattr(self, '_plot_context', None):
+            self._invalidate_plot_cache()
+            self._plot_context = context
+        else:
+            previous = self.current_plot_option
+            canvas = getattr(self, '_current_canvas', None)
+            if (previous in self._cacheable_plots and previous != plot_to_show
+                    and canvas is not None and not canvas.figure.stale
+                    and not getattr(canvas, '_zoomed', False)
+                    and not getattr(canvas, '_curve_focus_state', None)
+                    and not getattr(self, '_peak_label_drag', None)):
+                canvas.readout.hide()
+                self._current_proxy.hide()
+                self._plot_cache[previous] = (canvas, self._current_proxy)
+                self._current_canvas = self._current_proxy = None
+                if previous == 'DRT_map':
+                    self._drt_map_canvas = None
+
+        cached = self._plot_cache.pop(plot_to_show, None)
+        # Bound the retained RGBA buffers per window, including high-DPI screens.
+        pixels = viewport.width() * viewport.height() * viewport.devicePixelRatioF() ** 2
+        while self._plot_cache and len(self._plot_cache) * pixels * 4 > 80 * 1024 ** 2:
+            self._delete_plot_widgets(*self._plot_cache.pop(next(iter(self._plot_cache))))
+        if cached is None:
+            self._render_plot(plot_to_show)
+            return
+
+        self._dispose_current_canvas()
+        self.current_plot_option = plot_to_show
+        navigation = getattr(self, '_navigation', None)
+        if navigation is not None:
+            navigation.select_plot(plot_to_show)
+        self._current_canvas, self._current_proxy = cached
+        if plot_to_show == 'DRT_map':
+            self._drt_map_canvas = self._current_canvas
+        self._current_proxy.show()
+        viewport.update()
+
     def plotting_callback(self, plot_to_show):
+        # A programmatic refresh can follow in-place edits, fitting or a file change.
+        self._invalidate_plot_cache()
+        self._render_plot(plot_to_show)
+
+    def _render_plot(self, plot_to_show):
 
         if plot_to_show in ('Re_residual', 'Im_residual'):
             plot_to_show = 'DRT_residual'
 
         # remember current plot selection so file switching keeps the same view
         self.current_plot_option = plot_to_show
+        navigation = getattr(self, '_navigation', None)
+        if navigation is not None:
+            navigation.select_plot(plot_to_show)
 
         if plot_to_show == 'DRT_comparison':
             self._plot_drt_comparison()
@@ -84,6 +149,7 @@ class PlotControllerMixin:
 
     def _clear_plot_panel(self):
         """Clear the shared plot scene without leaving native Qt objects behind."""
+        self._invalidate_plot_cache()
         try:
             scene = self._plot_scene()
             self._dispose_current_canvas()
@@ -114,7 +180,6 @@ class PlotControllerMixin:
         if hasattr(self, '_cancel_peak_label_drag'):
             self._cancel_peak_label_drag()
         old_proxy = getattr(self, '_current_proxy', None)
-        scene = getattr(self, '_current_scene', None)
         selector = getattr(self, '_eis_rect_selector', None)
         if selector is not None:
             try:
@@ -126,6 +191,12 @@ class PlotControllerMixin:
         for name in ('_eis_canvas', '_drt_comp_canvas', '_drt_map_canvas', '_peak_comp_canvas'):
             if getattr(self, name, None) is old_canvas:
                 setattr(self, name, None)
+        self._delete_plot_widgets(old_canvas, old_proxy)
+        self._current_canvas = None
+        self._current_proxy = None
+
+    def _delete_plot_widgets(self, old_canvas, old_proxy):
+        scene = getattr(self, '_current_scene', None)
         if old_proxy is not None:
             try:
                 if scene is not None:
@@ -146,8 +217,6 @@ class PlotControllerMixin:
                 old_canvas.deleteLater()
             except Exception:
                 pass
-        self._current_canvas = None
-        self._current_proxy = None
 
     def _release_plot_resources(self):
         """Release Matplotlib widgets before Qt destroys the main window."""
@@ -163,46 +232,33 @@ class PlotControllerMixin:
 
         view.setAlignment(QtCore.Qt.AlignCenter)
 
-        margin = 8
-        vw = max(200, view.viewport().width() - 2 * margin)
-        vh = max(200, view.viewport().height() - 2 * margin)
-
-        dpi = fig.figure.get_dpi()
-        fig.figure.set_size_inches(vw / dpi, vh / dpi, forward=True)
-        fig.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
-        fig.resize(vw, vh)
-
-        proxy.setPos(margin, margin)
-        scene.setSceneRect(0, 0, vw + 2 * margin, vh + 2 * margin)
-
+        view.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        view.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self._current_canvas = fig
         self._current_scene = scene
         self._current_proxy = proxy
-
-        try:
-            fig.draw_idle()
-        except Exception:
-            fig.draw()
+        self._refresh_current_plot_size()
+        self._plot_context = self._panel_context()
 
     def _refresh_current_plot_size(self):
-        """Resize the live canvas without rebuilding the plot during a Qt resize event."""
+        """Fit the existing artists without resetting zoom or selection."""
         canvas = getattr(self, '_current_canvas', None)
-        view = getattr(self.ui, 'plot_panel', None)
         proxy = getattr(self, '_current_proxy', None)
-        if canvas is None or view is None or proxy is None:
+        if canvas is None or proxy is None:
             return
-        try:
-            margin = 8
-            width = max(200, view.viewport().width() - 2 * margin)
-            height = max(200, view.viewport().height() - 2 * margin)
-            dpi = canvas.figure.get_dpi()
-            canvas.figure.set_size_inches(width / dpi, height / dpi, forward=True)
-            canvas.resize(width, height)
-            proxy.setPos(margin, margin)
-            self._plot_scene().setSceneRect(0, 0, width + 2 * margin, height + 2 * margin)
-            canvas.draw_idle()
-        except Exception:
-            pass
+        viewport = self.ui.plot_panel.viewport()
+        margin = min(8, viewport.width() // 100)
+        width = max(1, viewport.width() - 2 * margin)
+        height = max(1, viewport.height() - 2 * margin)
+        size = width, height, viewport.devicePixelRatioF()
+        if getattr(canvas, '_panel_size', None) == size:
+            return
+        canvas.resize(width, height)
+        canvas._panel_size = size
+        canvas.fit_to_view(width, height)
+        proxy.setPos(margin, margin)
+        self._current_scene.setSceneRect(0, 0, viewport.width(), viewport.height())
+        canvas.draw_idle()
 
     def _get_file_keys_in_ui_order(self):
         keys = []

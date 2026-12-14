@@ -132,22 +132,12 @@ class DRTMapControllerMixin:
         # show tooltip for hovered point (only on the heatmap axes, not on the colorbar)
         ax = getattr(event, 'inaxes', None)
         main_ax = getattr(self, '_drt_map_ax', None)
-        if ax is None or main_ax is None or ax is not main_ax:
-            self._drt_map_hover_last = None
-            try:
-                QtWidgets.QToolTip.hideText()
-            except Exception:
-                pass
+        canvas = self._drt_map_canvas
+        if canvas is None:
             return
-
-        x = getattr(event, 'xdata', None)
-        y = getattr(event, 'ydata', None)
-        if x is None or y is None:
-            self._drt_map_hover_last = None
-            try:
-                QtWidgets.QToolTip.hideText()
-            except Exception:
-                pass
+        x, y = event.xdata, event.ydata
+        if ax is None or ax is not main_ax or x is None or y is None:
+            canvas.readout.hide()
             return
 
         xgrid = getattr(self, '_drt_map_x', None)
@@ -172,11 +162,6 @@ class DRTMapControllerMixin:
         except Exception:
             col = 0
 
-        last = getattr(self, '_drt_map_hover_last', None)
-        if last == (row, col):
-            return
-        self._drt_map_hover_last = (row, col)
-
         try:
             val = float(zmat[row, col])
         except Exception:
@@ -190,11 +175,7 @@ class DRTMapControllerMixin:
         except Exception:
             tau_val = float(x)
 
-        text = f"File: {fname}\nτ: {tau_val:.3e} s\nγ: {val:.4g} Ω"
-        try:
-            QtWidgets.QToolTip.showText(QtGui.QCursor.pos(), text, self)
-        except Exception:
-            pass
+        canvas.readout.present(event, fname, [("τ", f"{tau_val:.3e} s"), ("γ", f"{val:.4g} Ω")])
 
     def _plot_drt_map(self):
         # Build 2D heatmap from all fitted entries, ordered by Files list (top->bottom).
@@ -289,30 +270,13 @@ class DRTMapControllerMixin:
         total_levels = max(2, major_levels * minor_levels)
 
         fill_mode = (self.drt_map_settings.get('fill_mode') or 'contour').lower()
-        # Origin-like warming palette (blue -> white -> red)
-        cmap = mpl.cm.get_cmap('RdBu_r', total_levels)
+        cmap = mpl.colormaps['RdBu_r'].resampled(total_levels)
 
         fig = Figure_Canvas()
         ax = fig.axes
 
-        # ---- Layout: heatmap big; vertical short colorbar on the left ----
-        heat_top = 0.90
-        heat_bottom = 0.12
-
-        cbar_left = -0.005
-        cbar_w = 0.028
-
-        gap_x = 0.030
-        heat_left = 0.05 + cbar_w + gap_x
-        heat_right = 0.92
-
-        ax.set_position([heat_left, heat_bottom, heat_right - heat_left, heat_top - heat_bottom])
-
-        # short vertical colorbar: about 1/4 of heatmap height
-        heat_h = (heat_top - heat_bottom)
-        cbar_h = heat_h * 0.25
-        cbar_bottom = heat_bottom
-        cax = fig.figure.add_axes([cbar_left, cbar_bottom, cbar_w, cbar_h])
+        # Final positions depend on the viewport and are set in fit_to_view.
+        cax = fig.figure.add_axes([0.89, 0.13, 0.015, 0.77])
 
         n_files = zmat.shape[0]
 
@@ -352,32 +316,15 @@ class DRTMapControllerMixin:
             ax.set_ylim(n_files, 0)  # first file at top
 
         ax.set_xscale('log')
-        ax.set_xlabel(r'$\tau/s$')
-        ax.set_ylabel('Files')
+        ax.set_xlabel('τ / s')
         ax.set_xlim([float(np.min(xgrid)), float(np.max(xgrid))])
-        # 每个文件之间一个刻度（边界线）
-        ax.set_yticks(range(0, n_files + 1))
-        # 隐藏 y 轴数字，但保留刻度线
-        ax.set_yticklabels([])
-        ax.tick_params(axis='y', which='major', left=True, labelleft=False)
+        fig.map_labels = [self._display_name_for_key(key) for key in entry_keys]
 
-        # ---- Colorbar: only 3 ticks (min/mid/max), no extra configuration ----
         cbar = fig.figure.colorbar(m, cax=cax, orientation='vertical')
-        try:
-            ticks = [vmin, (vmin + vmax) / 2.0, vmax]
-            cbar.set_ticks(ticks)
-            cbar.ax.tick_params(labelsize=8)
-            cbar.outline.set_linewidth(0.6)
-            cbar.ax.yaxis.set_major_formatter(mpl.ticker.FormatStrFormatter('%.2f'))
-        except Exception:
-            pass
-
-        try:
-            ticks = [vmin, (vmin + vmax) / 2.0, vmax]
-            cbar.set_ticks(ticks)
-            cbar.ax.xaxis.set_major_formatter(mpl.ticker.FormatStrFormatter('%.2f'))
-        except Exception:
-            pass
+        cbar.set_ticks([vmin, (vmin + vmax) / 2.0, vmax])
+        cbar.ax.set_title('γ / Ω', fontsize=10, color='#566479', pad=7)
+        cbar.outline.set_visible(False)
+        cbar.ax.yaxis.set_major_formatter(mpl.ticker.FormatStrFormatter('%.4g'))
 
         # store for hover + axis filtering
         self._drt_map_canvas = fig
@@ -386,7 +333,6 @@ class DRTMapControllerMixin:
         self._drt_map_x = xgrid
         self._drt_map_Z = zmat
         self._drt_map_keys = entry_keys
-        self._drt_map_hover_last = None
 
         try:
             fig.mpl_connect('button_press_event', self._on_drt_map_button_press)

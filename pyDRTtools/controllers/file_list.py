@@ -94,11 +94,6 @@ class FileListControllerMixin:
         menu.addSeparator()
         menu.addAction(act_clear_all)
 
-        menu.setStyleSheet("""
-            QMenu { background:#FFFFFF;color:#1D1D1F;border:0px solid #E5E5EA;border-radius:10px; }
-            QMenu::item { color:#1D1D1F;padding:6px 10px;min-height:28px; }
-        """)
-
         def _rename_current():
             if item is None:
                 return

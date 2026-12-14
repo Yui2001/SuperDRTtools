@@ -13,42 +13,13 @@ class FittingWorkflowMixin:
     """Own the fitting workflow GUI workflow."""
 
     def _update_run_select_button_styles(self) -> None:
-        """Blue background + white text for the selected run mode button."""
-        selected_override = """
-            QPushButton {
-                background-color: #0A84FF;
-                color: #FFFFFF;
-            }
-            QPushButton:hover { background-color: #0A84FF; }
-            QPushButton:pressed { background-color: #0A84FF; }
-        """
-
-        # 先恢复默认样式
-        self.ui.simple_run_button.setStyleSheet(self._run_btn_default_style.get('simple', ''))
-        self.ui.bayesian_button.setStyleSheet(self._run_btn_default_style.get('bayesian', ''))
-        self.ui.HT_button.setStyleSheet(self._run_btn_default_style.get('BHT', ''))
-
-        height = 30
-        # ✅ 恢复后立刻锁高度（避免恢复默认也触发变高）
-        self.ui.simple_run_button.setFixedHeight(height)
-        self.ui.bayesian_button.setFixedHeight(height)
-        self.ui.HT_button.setFixedHeight(height)
-
-        # 再给选中的叠加颜色（在默认基础上叠加，不覆盖其它）
-        if self.selected_run_mode == 'simple':
-            base = self._run_btn_default_style.get('simple', '')
-            self.ui.simple_run_button.setStyleSheet(base + "\n" + selected_override)
-            self.ui.simple_run_button.setFixedHeight(height)
-
-        elif self.selected_run_mode == 'bayesian':
-            base = self._run_btn_default_style.get('bayesian', '')
-            self.ui.bayesian_button.setStyleSheet(base + "\n" + selected_override)
-            self.ui.bayesian_button.setFixedHeight(height)
-
-        elif self.selected_run_mode == 'BHT':
-            base = self._run_btn_default_style.get('BHT', '')
-            self.ui.HT_button.setStyleSheet(base + "\n" + selected_override)
-            self.ui.HT_button.setFixedHeight(height)
+        """Keep the selected state in sync, including after a project is restored."""
+        for mode, button in (('simple', self.ui.simple_run_button),
+                             ('bayesian', self.ui.bayesian_button), ('BHT', self.ui.HT_button)):
+            button.setProperty("runSelected", self.selected_run_mode == mode)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
 
     def _select_run_mode(self, mode: str):
         """Select which run mode will be used by Fit One / Fit All."""

@@ -4,7 +4,8 @@
 import matplotlib as mpl
 
 mpl.use("Qt5Agg")
-mpl.rcParams['font.family'] = 'Arial'
+mpl.rcParams['font.family'] = ['Segoe UI', 'Microsoft YaHei', 'DejaVu Sans']
+mpl.rcParams['font.size'] = 11
 mpl.rcParams['mathtext.fontset'] = 'custom'
 mpl.rcParams['mathtext.rm'] = 'Arial'
 mpl.rcParams['mathtext.it'] = 'Arial:italic'
@@ -13,7 +14,9 @@ mpl.rcParams['mathtext.bf'] = 'Arial:bold'
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy import absolute, angle
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtWidgets
+from .widgets import PlotReadout
+from . import chart_style as chart
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
@@ -26,12 +29,9 @@ class Figure_Canvas(FigureCanvas):
     def __init__(self, parent=None, width=7.5, height=6.5, dpi=100):  # create Figure under matplotlib.pyplot
 
         # deactivate the popping of another figure panel
+        self._base_dpi = dpi
         plt.ioff()
 
-        # plt.rc('text', usetex=True)
-        plt.rc('font', family='serif', size=20)
-        plt.rc('xtick', labelsize=15)
-        plt.rc('ytick', labelsize=15)
         # Never call ``plt.close('all')`` here. Other SuperDRTtools windows may
         # still own live Qt-embedded canvases; closing them globally can cause
         # a native Qt crash when their graphics scenes repaint.
@@ -42,8 +42,10 @@ class Figure_Canvas(FigureCanvas):
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.updateGeometry()
         self.setParent(parent)
+        self.readout = PlotReadout(self)
+        self.mpl_connect("resize_event", lambda event: self.readout.hide())
         self.axes = fig.add_subplot(111)  # using add_subplot method
-        fig.tight_layout()
+        self.axes.set_prop_cycle(color=[chart.BLUE, chart.ORANGE])
         fig.subplots_adjust(left=0.14, bottom=0.13, right=0.9, top=0.9)
         try:
             self.mpl_connect('scroll_event', self._on_scroll_zoom)
@@ -58,6 +60,36 @@ class Figure_Canvas(FigureCanvas):
         self._kk_hover_annotation = None
         self._eis_hover_payload = None
         self._eis_plot_payload = None
+
+    def fit_to_view(self, width, height):
+        """Scale type, markers and lines together, keeping the native pixel count."""
+        fig = self.figure
+        scale = min(1.0, max(0.66, 0.40 + 0.60 * min(width / 900, height / 800)))
+        dpi = self._base_dpi * scale
+        fig.set_dpi(dpi * self.device_pixel_ratio)
+        fig.set_size_inches(width / dpi, height / dpi, forward=False)
+        ax = self.axes
+        heatmap = len(fig.axes) > 1
+        if not hasattr(self, '_plot_bottom'):
+            self._plot_bottom = fig.subplotpars.bottom
+            chart.style_axes(ax, heatmap)
+        if heatmap:
+            chart.layout_map(self, width, height, scale)
+            return
+
+        renderer = self.get_renderer()
+        top = chart.header(self, renderer)
+        fig.subplots_adjust(right=0.95, top=1 - min(0.48, top / fig.bbox.height),
+                            bottom=max(self._plot_bottom, min(0.32, 88 * scale / height)))
+        if ax.get_aspect() != 'auto':
+            # Equal-scale EIS plots can acquire negative ticks when fitted.
+            ax.apply_aspect()
+        fig.subplots_adjust(left=chart.left_margin(ax, renderer))
+        chart.place_cards(self, renderer)
+
+    def _legend(self):
+        handles, labels = self.axes.get_legend_handles_labels()
+        self._legend_items = handles, labels
 
     @staticmethod
     def _zoom_axis_limits(cur_min, cur_max, center, scale_factor, log_scale=False):
@@ -80,6 +112,7 @@ class Figure_Canvas(FigureCanvas):
         ax = getattr(event, 'inaxes', None)
         if ax is None:
             return
+        self._zoomed = True
         base_scale = 1.2
         scale_factor = 1.0 / base_scale if getattr(event, 'button', None) == 'up' else base_scale
 
@@ -99,6 +132,13 @@ class Figure_Canvas(FigureCanvas):
                                                        log_scale=(ax.get_yscale() == 'log'))
         ax.set_xlim((new_x_high, new_x_low) if x_reversed else (new_x_low, new_x_high))
         ax.set_ylim((new_y_high, new_y_low) if y_reversed else (new_y_low, new_y_high))
+        renderer = self.get_renderer()
+        if len(self.figure.axes) == 1:
+            # Keep the plot stable during zoom unless longer ticks would clip.
+            left = chart.left_margin(ax, renderer)
+            if left > self.figure.subplotpars.left + 6 * renderer.points_to_pixels(1) / self.figure.bbox.width:
+                self.figure.subplots_adjust(left=left)
+        chart.place_cards(self, renderer)
         try:
             self.draw_idle()
         except Exception:
@@ -118,14 +158,10 @@ class Figure_Canvas(FigureCanvas):
             return out
         return f"{v:.3e}"
 
-    def _hide_kk_hover(self):
-        try:
-            QtWidgets.QToolTip.hideText()
-        except Exception:
-            pass
-
     def _on_general_motion(self, event):
         eis_payload = getattr(self, '_eis_hover_payload', None)
+        if not eis_payload and not self._kk_hover_payload:
+            return
         if eis_payload and getattr(event, 'inaxes', None) is self.axes:
             xs = np.asarray(eis_payload.get('x', []), dtype=float)
             ys = np.asarray(eis_payload.get('y', []), dtype=float)
@@ -139,7 +175,7 @@ class Figure_Canvas(FigureCanvas):
                     dist2 = (disp[:, 0] - event.x) ** 2 + (disp[:, 1] - event.y) ** 2
                     idx = int(np.argmin(dist2))
                     d = float(np.sqrt(dist2[idx]))
-                    if d <= 12.0:
+                    if d <= 10 * self.device_pixel_ratio:
                         freq_val = float(np.asarray(eis_payload.get('freq', []), dtype=float)[idx])
                         x_val = float(xs[idx])
                         y_val = float(ys[idx])
@@ -149,27 +185,20 @@ class Figure_Canvas(FigureCanvas):
                         re_txt = 'N/A' if idx >= re_res.size or not np.isfinite(re_res[idx]) else f"{re_res[idx]:.2f}%"
                         im_txt = 'N/A' if idx >= im_res.size or not np.isfinite(im_res[idx]) else f"{im_res[idx]:.2f}%"
                         masked_txt = 'Yes' if idx < masked.size and bool(masked[idx]) else 'No'
-                        text = (
-                            f"Frequency: {self._format_hover_frequency(freq_val)} Hz\n"
-                            f"Z': {x_val:.4g} Ω\n"
-                            f"-Z'': {y_val:.4g} Ω\n"
-                            f"KK Re residual: {re_txt}\n"
-                            f"KK Im residual: {im_txt}\n"
-                            f"Masked: {masked_txt}"
-                        )
-                        try:
-                            QtWidgets.QToolTip.showText(QtGui.QCursor.pos(), text, self)
-                        except Exception:
-                            pass
+                        self.readout.present(event, f"{self._format_hover_frequency(freq_val)} Hz", [
+                            ("Z′", f"{x_val:.4g} Ω"), ("−Z″", f"{y_val:.4g} Ω"),
+                            ("KK Re residual", re_txt), ("KK Im residual", im_txt),
+                            ("Masked", masked_txt),
+                        ])
                         return
 
         payload = getattr(self, '_kk_hover_payload', None)
         if not payload or getattr(event, 'inaxes', None) is not self.axes:
-            self._hide_kk_hover()
+            self.readout.hide()
             return
 
         best = None
-        threshold_px = 15.0
+        threshold_px = 12 * self.device_pixel_ratio
         for label, xs, ys in payload:
             pts = np.column_stack([xs, ys])
             try:
@@ -185,21 +214,15 @@ class Figure_Canvas(FigureCanvas):
                 best = (d, label, float(xs[idx]), float(ys[idx]))
 
         if best is None or best[0] > threshold_px:
-            self._hide_kk_hover()
+            self.readout.hide()
             return
 
         _, label, x_val, y_val = best
-        text = (
-            f"Frequency: {self._format_hover_frequency(x_val)} Hz\n"
-            f"{label}: {y_val:.2f}%"
-        )
-        try:
-            QtWidgets.QToolTip.showText(QtGui.QCursor.pos(), text, self)
-        except Exception:
-            pass
+        self.readout.present(event, f"{self._format_hover_frequency(x_val)} Hz",
+                             [(label, f"{y_val:.2f}%")])
 
     def _on_general_leave(self, event):
-        self._hide_kk_hover()
+        self.readout.hide()
 
     def EIS_data(self, entry):  # plot the data
         legend_needed = False
@@ -209,18 +232,18 @@ class Figure_Canvas(FigureCanvas):
 
         if entry.method == 'BHT':  # for BHT run
             self.axes.plot(entry.mu_Z_re, -entry.mu_Z_im,
-                           'k', label='$Z_\mu$(Regressed)', linewidth=3)
+                           color=chart.FIT, label='Regressed', linewidth=2.2)
             self.axes.plot(entry.mu_Z_H_re_agm, -entry.mu_Z_H_im_agm,
-                           'b', label='$Z_H$(Hilbert transform)', linewidth=3)
+                           color=chart.ORANGE, linestyle='--', label='Hilbert transform', linewidth=2.2)
             legend_needed = True
 
         elif entry.method != 'none':  # for simple or Bayesian run
-            self.axes.plot(entry.mu_Z_re, -entry.mu_Z_im, 'k', linewidth=2, label='DRT fit')
+            self.axes.plot(entry.mu_Z_re, -entry.mu_Z_im, color=chart.FIT, linewidth=2, label='DRT fit')
             legend_needed = True
 
         if getattr(entry, 'kk_valid', False) and hasattr(entry, 'kk_Z_fit'):
             self.axes.plot(entry.kk_Z_fit.real, -entry.kk_Z_fit.imag,
-                           color='orange', linewidth=2.5, label='K-K fit')
+                           color=chart.ORANGE, linestyle='--', linewidth=1.8, label='K-K fit')
             legend_needed = True
 
         freq0 = np.asarray(getattr(entry, 'freq_0', getattr(entry, 'freq', [])), dtype=float).reshape(-1)
@@ -249,17 +272,17 @@ class Figure_Canvas(FigureCanvas):
             masked_disp = masked[disp_idx]
 
             labels = {0: 'Experimental data', 1: 'KK residual > 1%', 2: 'KK residual > 5%'}
-            colors = {0: '#D62728', 1: '#FF8C00', 2: '#7A3DB8'}
+            colors = {0: chart.POINT, 1: '#ED9004', 2: '#7A3DB8'}
             for sev in (0, 1, 2):
                 idx_vis = disp_idx[(severe == sev) & (~masked_disp)]
                 if idx_vis.size:
-                    self.axes.scatter(zre0[idx_vis], -zim0[idx_vis], s=34, c=colors[sev], alpha=0.95,
+                    self.axes.scatter(zre0[idx_vis], -zim0[idx_vis], s=26, c=colors[sev], alpha=0.95,
                                       edgecolors='none', label=labels[sev])
                     legend_needed = True
             for sev in (0, 1, 2):
                 idx_mask = disp_idx[(severe == sev) & masked_disp]
                 if idx_mask.size:
-                    self.axes.scatter(zre0[idx_mask], -zim0[idx_mask], s=34, c=colors[sev], alpha=0.25,
+                    self.axes.scatter(zre0[idx_mask], -zim0[idx_mask], s=26, c=colors[sev], alpha=0.25,
                                       edgecolors='none', label='Masked point' if sev == 0 else None)
                     legend_needed = True
 
@@ -275,101 +298,96 @@ class Figure_Canvas(FigureCanvas):
             self._eis_plot_payload = self._eis_hover_payload
 
         if legend_needed:
-            handles, labels = self.axes.get_legend_handles_labels()
-            unique = {}
-            for h, lab in zip(handles, labels):
-                if lab and lab not in unique:
-                    unique[lab] = h
-            self.axes.legend(list(unique.values()), list(unique.keys()), frameon=False, fontsize=11, loc='best')
+            self._legend()
 
-        self.axes.set_xlabel('$Z^{\prime}/\Omega$')
-        self.axes.set_ylabel('-$Z^{\prime \prime}/\Omega$')
-        self.axes.ticklabel_format(axis="both", style="sci", scilimits=(0, 0))
+        self.axes.set_xlabel('Z′ / Ω')
+        self.axes.set_ylabel('−Z″ / Ω')
+        self.axes.ticklabel_format(axis='both', style='sci', scilimits=(-3, 4))
         self.axes.axis('equal')
 
     def Magnitude(self, entry):  # plot the magnitude
 
         if entry.method == 'BHT':  # for BHT run
             self.axes.semilogx(entry.freq, absolute(entry.mu_Z_re + 1j * entry.mu_Z_im),
-                               'k', label='$Z_\mu$(Regressed)', linewidth=2)
+                               color=chart.FIT, label='Regressed', linewidth=2)
             self.axes.semilogx(entry.freq, absolute(entry.mu_Z_H_re_agm + 1j * entry.mu_Z_H_im_agm),
-                               'b', label='$Z_H$(Hilbert transform)', linewidth=2)
-            self.axes.semilogx(entry.freq, absolute(entry.Z_exp), 'or')
-            self.axes.legend(frameon=False, fontsize=15, loc='upper left')
+                               color=chart.ORANGE, linestyle='--', label='Hilbert transform', linewidth=2)
+            self.axes.semilogx(entry.freq, absolute(entry.Z_exp), 'o', **chart.POINT_STYLE)
+            self._legend()
 
         elif entry.method != 'none':  # for simple or Bayesian run
-            self.axes.semilogx(entry.freq, absolute(entry.mu_Z_re + 1j * entry.mu_Z_im), 'k', linewidth=3)
-            self.axes.semilogx(entry.freq, absolute(entry.Z_exp), 'or')
+            self.axes.semilogx(entry.freq, absolute(entry.mu_Z_re + 1j * entry.mu_Z_im), color=chart.FIT, linewidth=2.2)
+            self.axes.semilogx(entry.freq, absolute(entry.Z_exp), 'o', **chart.POINT_STYLE)
 
         else:  # no computation of the imported data yet
-            self.axes.semilogx(entry.freq, absolute(entry.Z_exp), 'or')
+            self.axes.semilogx(entry.freq, absolute(entry.Z_exp), 'o', **chart.POINT_STYLE)
 
         self.axes.set_xlim([min(entry.freq), max(entry.freq)])
-        self.axes.set_xlabel('$f/Hz$')
-        self.axes.set_ylabel('$|Z|/\Omega$')
+        self.axes.set_xlabel('f / Hz')
+        self.axes.set_ylabel('|Z| / Ω')
 
     def Phase(self, entry):  # plot the phase
 
         if entry.method == 'BHT':  # for BHT run
             self.axes.semilogx(entry.freq, angle(entry.mu_Z_re + 1j * entry.mu_Z_im, deg=True),
-                               'k', label='$Z_\mu$(Regressed)', linewidth=2)
+                               color=chart.FIT, label='Regressed', linewidth=2)
             self.axes.semilogx(entry.freq, angle(entry.mu_Z_H_re_agm + 1j * entry.mu_Z_H_im_agm, deg=True),
-                               'b', label='$Z_H$(Hilbert transform)', linewidth=2)
-            self.axes.semilogx(entry.freq, angle(entry.Z_exp, deg=True), 'or')
-            self.axes.legend(frameon=False, fontsize=15, loc='upper left')
+                               color=chart.ORANGE, linestyle='--', label='Hilbert transform', linewidth=2)
+            self.axes.semilogx(entry.freq, angle(entry.Z_exp, deg=True), 'o', **chart.POINT_STYLE)
+            self._legend()
 
         elif entry.method != 'none':  # for simple or Bayesian run
-            self.axes.semilogx(entry.freq, angle(entry.mu_Z_re + 1j * entry.mu_Z_im, deg=True), 'k', linewidth=3)
-            self.axes.semilogx(entry.freq, angle(entry.Z_exp, deg=True), 'or')
+            self.axes.semilogx(entry.freq, angle(entry.mu_Z_re + 1j * entry.mu_Z_im, deg=True), color=chart.FIT, linewidth=2.2)
+            self.axes.semilogx(entry.freq, angle(entry.Z_exp, deg=True), 'o', **chart.POINT_STYLE)
 
         else:  # no computation of the imported data yet
-            self.axes.semilogx(entry.freq, angle(entry.Z_exp, deg=True), 'or')
+            self.axes.semilogx(entry.freq, angle(entry.Z_exp, deg=True), 'o', **chart.POINT_STYLE)
 
         self.axes.set_xlim([min(entry.freq), max(entry.freq)])
-        self.axes.set_xlabel('$f/Hz$')
-        self.axes.set_ylabel('$angle/^\circ$')
+        self.axes.set_xlabel('f / Hz')
+        self.axes.set_ylabel('Phase / °')
 
     def Re_data(self, entry):  # plot the real part
 
         if entry.method == 'BHT':  # for BHT run
             self.axes.fill_between(entry.freq, entry.mu_Z_H_re_agm - 3 * entry.band_re_agm,
-                                   entry.mu_Z_H_re_agm + 3 * entry.band_re_agm, facecolor='lightgrey')
-            self.axes.semilogx(entry.freq, entry.mu_Z_re, 'k', label='$Z_\mu$(Regressed)', linewidth=3)
-            self.axes.semilogx(entry.freq, entry.mu_Z_H_re_agm, 'b', label='$Z_H$(Hilbert transform)', linewidth=3)
-            self.axes.semilogx(entry.freq, entry.Z_prime, 'or')
-            self.axes.legend(frameon=False, fontsize=15, loc='upper left')
+                                   entry.mu_Z_H_re_agm + 3 * entry.band_re_agm, facecolor='#DFEBF9')
+            self.axes.semilogx(entry.freq, entry.mu_Z_re, color=chart.FIT, label='Regressed', linewidth=2.2)
+            self.axes.semilogx(entry.freq, entry.mu_Z_H_re_agm, color=chart.ORANGE, linestyle='--', label='Hilbert transform', linewidth=2.2)
+            self.axes.semilogx(entry.freq, entry.Z_prime, 'o', **chart.POINT_STYLE)
+            self._legend()
 
         elif entry.method != 'none':  # for simple or Bayesian run
-            self.axes.semilogx(entry.freq, entry.mu_Z_re, 'k', linewidth=3)
-            self.axes.semilogx(entry.freq, entry.Z_prime, 'or')
+            self.axes.semilogx(entry.freq, entry.mu_Z_re, color=chart.FIT, linewidth=2.2)
+            self.axes.semilogx(entry.freq, entry.Z_prime, 'o', **chart.POINT_STYLE)
 
         else:  # no computation of the imported data yet
-            self.axes.semilogx(entry.freq, entry.Z_prime, 'or')
+            self.axes.semilogx(entry.freq, entry.Z_prime, 'o', **chart.POINT_STYLE)
 
         self.axes.set_xlim([min(entry.freq), max(entry.freq)])
-        self.axes.set_xlabel('$f/Hz$')
-        self.axes.set_ylabel('$Z^{\prime}/\Omega$')
+        self.axes.set_xlabel('f / Hz')
+        self.axes.set_ylabel('Z′ / Ω')
 
     def Im_data(self, entry):  # plot of the imaginary part
 
         if entry.method == 'BHT':  # for BHT run
             self.axes.fill_between(entry.freq, -entry.mu_Z_H_im_agm - 3 * entry.band_im_agm,
-                                   -entry.mu_Z_H_im_agm + 3 * entry.band_im_agm, facecolor='lightgrey')
-            self.axes.semilogx(entry.freq, -entry.mu_Z_im, 'k', label='$Z_\mu$(Regressed)', linewidth=3)
-            self.axes.semilogx(entry.freq, -entry.mu_Z_H_im_agm, 'b', label='$Z_H$(Hilbert transform)', linewidth=3)
-            self.axes.semilogx(entry.freq, -entry.Z_double_prime, 'or')
-            self.axes.legend(frameon=False, fontsize=15, loc='upper left')
+                                   -entry.mu_Z_H_im_agm + 3 * entry.band_im_agm, facecolor='#DFEBF9')
+            self.axes.semilogx(entry.freq, -entry.mu_Z_im, color=chart.FIT, label='Regressed', linewidth=2.2)
+            self.axes.semilogx(entry.freq, -entry.mu_Z_H_im_agm, color=chart.ORANGE, linestyle='--', label='Hilbert transform', linewidth=2.2)
+            self.axes.semilogx(entry.freq, -entry.Z_double_prime, 'o', **chart.POINT_STYLE)
+            self._legend()
 
         elif entry.method != 'none':  # for simple or bayesian run
-            self.axes.semilogx(entry.freq, -entry.mu_Z_im, 'k')
-            self.axes.semilogx(entry.freq, -entry.Z_double_prime, 'or')
+            self.axes.semilogx(entry.freq, -entry.mu_Z_im, color=chart.FIT, linewidth=2)
+            self.axes.semilogx(entry.freq, -entry.Z_double_prime, 'o', **chart.POINT_STYLE)
 
         else:  # no computation of the imported data yet
-            self.axes.semilogx(entry.freq, -entry.Z_double_prime, 'or')
+            self.axes.semilogx(entry.freq, -entry.Z_double_prime, 'o', **chart.POINT_STYLE)
 
         self.axes.set_xlim([min(entry.freq), max(entry.freq)])
-        self.axes.set_xlabel('$f/Hz$')
-        self.axes.set_ylabel('-$Z^{\prime \prime}/\Omega$')
+        self.axes.set_xlabel('f / Hz')
+        self.axes.set_ylabel('−Z″ / Ω')
 
     def DRT_residual(self, entry):  # plot DRT residual analysis
 
@@ -377,7 +395,7 @@ class Figure_Canvas(FigureCanvas):
 
         if entry.method == 'none':
             self.axes.text(0.5, 0.5, 'Run DRT fitting to view residuals.',
-                           ha='center', va='center', transform=self.axes.transAxes)
+                           ha='center', va='center', color='#566479', transform=self.axes.transAxes)
             self.axes.set_axis_off()
             return
 
@@ -398,9 +416,9 @@ class Figure_Canvas(FigureCanvas):
         res_im_pct = 100.0 * res_im / z_abs_safe
 
         self.axes.semilogx(freq, res_re_pct, '-o', linewidth=1.6, markersize=4,
-                           label=r'$\Delta_{\mathrm{Re}}$')
+                           label='Δ Real')
         self.axes.semilogx(freq, res_im_pct, '-o', linewidth=1.6, markersize=4,
-                           label=r'$\Delta_{\mathrm{Im}}$')
+                           label='Δ Imaginary')
 
         y_max = float(np.nanmax(np.abs(np.concatenate([res_re_pct, res_im_pct]))))
         if (not np.isfinite(y_max)) or y_max <= 0:
@@ -408,11 +426,10 @@ class Figure_Canvas(FigureCanvas):
 
         self.axes.set_xlim([float(np.max(freq)), float(np.min(freq))])
         self.axes.set_ylim([-1.15 * y_max, 1.15 * y_max])
-        self.axes.set_xlabel('$f/Hz$')
-        self.axes.set_ylabel(r'$\Delta\,(\%)$')
-        self.axes.axhline(0.0, color='0.5', linewidth=0.8)
-        self.axes.grid(True, which='both', linestyle='--', alpha=0.35)
-        self.axes.legend(frameon=False, fontsize=12, loc='best')
+        self.axes.set_xlabel('f / Hz')
+        self.axes.set_ylabel('Δ / %')
+        self.axes.axhline(0.0, color='#8494A9', linewidth=0.8)
+        self._legend()
 
         self._kk_hover_payload = [
             ('Real Residual', freq, res_re_pct),
@@ -431,7 +448,7 @@ class Figure_Canvas(FigureCanvas):
 
         if not getattr(entry, 'kk_valid', False) or not hasattr(entry, 'kk_res_re_pct'):
             self.axes.text(0.5, 0.5, 'Run K-K analysis to view residuals.',
-                           ha='center', va='center', transform=self.axes.transAxes)
+                           ha='center', va='center', color='#566479', transform=self.axes.transAxes)
             self.axes.set_axis_off()
             return
 
@@ -440,9 +457,9 @@ class Figure_Canvas(FigureCanvas):
         res_im = np.asarray(entry.kk_res_im_pct, dtype=float)
 
         self.axes.semilogx(freq, res_re, '-o', linewidth=1.6, markersize=4,
-                           label=r'$\Delta_{\mathrm{Re}}$')
+                           label='Δ Real')
         self.axes.semilogx(freq, res_im, '-o', linewidth=1.6, markersize=4,
-                           label=r'$\Delta_{\mathrm{Im}}$')
+                           label='Δ Imaginary')
 
         y_max = float(np.nanmax(np.abs(np.concatenate([res_re, res_im]))))
         if (not np.isfinite(y_max)) or y_max <= 0:
@@ -450,11 +467,10 @@ class Figure_Canvas(FigureCanvas):
 
         self.axes.set_xlim([float(np.max(freq)), float(np.min(freq))])
         self.axes.set_ylim([-1.15 * y_max, 1.15 * y_max])
-        self.axes.set_xlabel('$f/Hz$')
-        self.axes.set_ylabel(r'$\Delta\,(\%)$')
-        self.axes.axhline(0.0, color='0.5', linewidth=0.8)
-        self.axes.grid(True, which='both', linestyle='--', alpha=0.35)
-        self.axes.legend(frameon=False, fontsize=12, loc='best')
+        self.axes.set_xlabel('f / Hz')
+        self.axes.set_ylabel('Δ / %')
+        self.axes.axhline(0.0, color='#8494A9', linewidth=0.8)
+        self._legend()
 
         self._kk_hover_payload = [
             ('Real Residual', freq, res_re),
@@ -464,39 +480,43 @@ class Figure_Canvas(FigureCanvas):
     def DRT_data(self, entry):  # plot the DRT
 
         if entry.method == 'none':
+            self.axes.text(0.5, 0.5, 'Run DRT fitting to view the distribution.',
+                           ha='center', va='center', color='#566479', transform=self.axes.transAxes)
+            self.axes.set_axis_off()
             return
 
         elif entry.method == 'simple':
-            self.axes.semilogx(entry.out_tau_vec, entry.gamma, 'k', linewidth=3)
+            self.axes.semilogx(entry.out_tau_vec, entry.gamma, color=chart.FIT, linewidth=2.2)
             y_min = 0
             y_max = max(entry.gamma)
 
         elif entry.method == 'credit':
-            self.axes.fill_between(entry.out_tau_vec, entry.lower_bound, entry.upper_bound, facecolor='lightgrey')
-            self.axes.semilogx(entry.out_tau_vec, entry.gamma, color='black', label='MAP', linewidth=3)
-            self.axes.semilogx(entry.out_tau_vec, entry.mean, color='blue', label='mean', linewidth=3)
-            self.axes.semilogx(entry.out_tau_vec, entry.lower_bound, color='black')
-            self.axes.semilogx(entry.out_tau_vec, entry.upper_bound, color='black')
-            self.axes.legend(frameon=False, fontsize=15)
+            self.axes.fill_between(entry.out_tau_vec, entry.lower_bound, entry.upper_bound, facecolor='#DFEBF9')
+            self.axes.semilogx(entry.out_tau_vec, entry.gamma, color=chart.FIT, label='MAP', linewidth=2.2)
+            self.axes.semilogx(entry.out_tau_vec, entry.mean, color=chart.ORANGE, label='Mean', linewidth=2.2)
+            self.axes.semilogx(entry.out_tau_vec, entry.lower_bound, color='#88AACC', linewidth=1)
+            self.axes.semilogx(entry.out_tau_vec, entry.upper_bound, color='#88AACC', linewidth=1)
+            self._legend()
             y_min = 0
             y_max = max(entry.upper_bound)
 
         elif entry.method == 'BHT':
-            self.axes.semilogx(entry.out_tau_vec, entry.mu_gamma_fine_re, 'b', linewidth=3, label='$Mean Re$')
-            self.axes.semilogx(entry.out_tau_vec, entry.mu_gamma_fine_im, 'k', linewidth=3, label='$Mean Im$')
+            self.axes.semilogx(entry.out_tau_vec, entry.mu_gamma_fine_re, color=chart.BLUE, linewidth=2.2, label='Mean Re')
+            self.axes.semilogx(entry.out_tau_vec, entry.mu_gamma_fine_im, color=chart.ORANGE, linewidth=2.2, label='Mean Im')
+            self._legend()
             y_min = min(np.concatenate((entry.mu_gamma_fine_re, entry.mu_gamma_fine_im)))
             y_max = max(np.concatenate((entry.mu_gamma_fine_re, entry.mu_gamma_fine_im)))
 
         elif entry.method == 'peak':
 
             self.axes.semilogx(
-                entry.out_tau_vec, entry.gamma, color='black', linewidth=3, label='DRT'
+                entry.out_tau_vec, entry.gamma, color=chart.FIT, linewidth=2.2, label='DRT'
             )
             components = list(getattr(entry, 'peak_components', []) or [])
             results = list(getattr(entry, 'peak_results', []) or [])
             self._peak_component_lines = []
             if components:
-                colors = plt.get_cmap('tab20')(np.linspace(0.0, 1.0, max(2, len(components))))
+                colors = chart.peak_colors(len(components))
                 for index, component in enumerate(components):
                     name = (
                         str(results[index].get('name', f'Peak {index + 1}'))
@@ -517,13 +537,13 @@ class Figure_Canvas(FigureCanvas):
                     self.axes.semilogx(
                         entry.out_tau_vec,
                         total_fit,
-                        color='#E69F00',
+                        color=chart.ORANGE,
                         linestyle='--',
-                        linewidth=2.4,
+                        linewidth=1.8,
                         label='Total peak fit',
                         zorder=9,
                     )
-                self.axes.legend(frameon=False, fontsize=10, loc='best')
+                self._legend()
             else:
                 # Backward-compatible rendering for projects created before
                 # structured peak results were introduced.
@@ -533,7 +553,7 @@ class Figure_Canvas(FigureCanvas):
                     and len(fitted) > 0
                     and len(fitted) == entry.N_peaks
                 ):
-                    colors = plt.get_cmap('tab20')(np.linspace(0.0, 1.0, max(2, entry.N_peaks)))
+                    colors = chart.peak_colors(entry.N_peaks)
                     for index in range(entry.N_peaks):
                         self.axes.semilogx(
                             entry.out_tau_vec, fitted[index], color=colors[index], linewidth=2
@@ -542,9 +562,9 @@ class Figure_Canvas(FigureCanvas):
                     self.axes.semilogx(
                         entry.out_tau_vec,
                         legacy_total,
-                        color='#E69F00',
+                        color=chart.ORANGE,
                         linestyle='--',
-                        linewidth=2.4,
+                        linewidth=1.8,
                         label='Total peak fit',
                         zorder=9,
                     )
@@ -552,13 +572,13 @@ class Figure_Canvas(FigureCanvas):
                     self.axes.semilogx(
                         entry.out_tau_vec,
                         fitted,
-                        color='#E69F00',
+                        color=chart.ORANGE,
                         linestyle='--',
-                        linewidth=2.4,
+                        linewidth=1.8,
                         label='Total peak fit',
                     )
                 if len(self.axes.lines) > 1:
-                    self.axes.legend(frameon=False, fontsize=10, loc='best')
+                    self._legend()
             y_min = 0
             total_fit = np.asarray(getattr(entry, 'gamma_fit_tot', []), dtype=float).reshape(-1)
             finite_total = total_fit[np.isfinite(total_fit)]
@@ -570,8 +590,8 @@ class Figure_Canvas(FigureCanvas):
         preview_ymax = self._add_manual_peak_previews(entry)
         if np.isfinite(preview_ymax):
             y_max = max(float(y_max), float(preview_ymax))
-        self.axes.set_xlabel(r'$\tau/s$')
-        self.axes.set_ylabel(r'$\gamma( \tau)/\Omega$')
+        self.axes.set_xlabel('τ / s')
+        self.axes.set_ylabel('γ(τ) / Ω')
         self.axes.set_ylim([y_min, 1.1 * y_max])
         self.axes.set_xlim([min(entry.out_tau_vec), max(entry.out_tau_vec)])
         if entry.method == 'peak':
@@ -596,31 +616,18 @@ class Figure_Canvas(FigureCanvas):
         if total_resistance is None:
             total_resistance = sum(float(peak.get('resistance_ohm', 0.0))
                                    for peak in getattr(entry, 'peak_results', []) or [])
-        quality = (
-            f'Fitted peak count: {count}\n'
-            f'Total peak resistance: {float(total_resistance):.4g} $\\Omega$\n'
-            f'DRT fit RMSE: {rmse:.3g} $\\Omega$'
-        )
+        fields = [f'Peaks: {count}', f'Total peak resistance: {float(total_resistance):.4g} Ω',
+                  f'RMSE: {rmse:.3g} Ω']
         if np.isfinite(relative_rmse):
-            quality += f' ({relative_rmse:.2f}% of max $\\gamma$)'
+            fields[-1] += f' ({relative_rmse:.2f}% of max γ)'
         if np.isfinite(r_squared):
-            quality += f'\nFit $R^2$: {r_squared:.4f}'
+            fields.append(f'R²: {r_squared:.4f}')
+        self._summary_fields = fields
         self._peak_summary_artist = self.axes.text(
-            0.015,
-            0.985,
-            quality,
-            transform=self.axes.transAxes,
-            ha='left',
-            va='top',
-            fontsize=8.5,
-            color='#3A3A3C',
-            bbox={
-                'boxstyle': 'round,pad=0.3',
-                'facecolor': 'white',
-                'edgecolor': '#D2D2D7',
-                'alpha': 0.82,
-            },
-            zorder=20,
+            0.5, 0.98, '      '.join(fields), transform=self.figure.transFigure,
+            ha='center', va='top', fontsize=9.5, color='#364E69', linespacing=1.45,
+            bbox={'boxstyle': 'round,pad=0.5', 'facecolor': '#F1F5FB',
+                  'edgecolor': 'none', 'alpha': 1.0}, zorder=20,
         )
 
     def _add_manual_peak_previews(self, entry):
@@ -637,7 +644,7 @@ class Figure_Canvas(FigureCanvas):
         if tau.size == 0 or not np.all(np.isfinite(tau)) or np.any(tau <= 0):
             return float('-inf')
 
-        colors = plt.get_cmap('tab20')(np.linspace(0.0, 1.0, max(2, len(specs))))
+        colors = chart.peak_colors(len(specs))
         ymax = float('-inf')
         for index, spec in enumerate(specs):
             try:
@@ -662,9 +669,9 @@ class Figure_Canvas(FigureCanvas):
             line.set_gid(f"manual-peak:{spec.get('peak_id', index)}")
             self._manual_peak_preview_lines.append(line)
             annotation = self.axes.annotate(
-                f'{name}\ntau={tau_s:.3e} s', xy=(tau_s, height),
+                f'{name}\nτ  {tau_s:.3e} s', xy=(tau_s, height),
                 xytext=(0, 14), textcoords='offset points', ha='center',
-                va='bottom', fontsize=8.5,
+                va='bottom', fontsize=9, color=chart.INK,
                 bbox=self._peak_card_style(),
                 arrowprops={'arrowstyle': '-', 'color': colors[index]},
                 picker=True, zorder=30)
@@ -672,7 +679,7 @@ class Figure_Canvas(FigureCanvas):
             self._manual_peak_annotations.append(annotation)
             ymax = max(ymax, float(np.nanmax(component)))
         if self._manual_peak_preview_lines:
-            self.axes.legend(frameon=False, fontsize=10, loc='best')
+            self._legend()
         return ymax
 
     def _add_peak_annotations(self, entry, y_max):
@@ -682,7 +689,7 @@ class Figure_Canvas(FigureCanvas):
             self._peak_annotations = []
             return
 
-        colors = plt.get_cmap('tab20')(np.linspace(0.0, 1.0, max(2, len(results))))
+        colors = chart.peak_colors(len(results))
         annotations = []
         for index, result in enumerate(results):
             tau = float(result.get('tau_s', np.nan))
@@ -694,10 +701,10 @@ class Figure_Canvas(FigureCanvas):
             fraction = float(result.get('fraction_percent', np.nan))
             text = (
                 f'{name}\n'
-                f'tau={tau:.3e} s\n'
-                f'R={resistance:.3g} ohm ({fraction:.1f}%)'
+                f'τ  {tau:.3e} s\n'
+                f'{resistance:.3g} Ω · {fraction:.1f}%'
             )
-            # Put labels below exceptionally tall peaks and above the others.
+            # Initial offset for standalone canvases. fit_to_view measures each card.
             offset_y = -54 if y_max > 0 and height > 0.78 * y_max else 14
             annotation = self.axes.annotate(
                 text,
@@ -706,8 +713,8 @@ class Figure_Canvas(FigureCanvas):
                 textcoords='offset points',
                 ha='center',
                 va='top' if offset_y < 0 else 'bottom',
-                fontsize=8.5,
-                color='#1D1D1F',
+                fontsize=9,
+                color=chart.INK,
                 bbox=self._peak_card_style(),
                 arrowprops={'arrowstyle': '-', 'color': colors[index], 'linewidth': 0.9},
                 annotation_clip=True,
@@ -720,7 +727,7 @@ class Figure_Canvas(FigureCanvas):
 
     @staticmethod
     def _peak_card_style():
-        return {'boxstyle': 'round,pad=0.35', 'facecolor': '#F4F5F7',
+        return {'boxstyle': 'round,pad=0.48', 'facecolor': '#EFF4FB',
                 'edgecolor': 'none', 'linewidth': 0, 'alpha': 1.0}
 
     def _peak_cards(self):
@@ -829,7 +836,7 @@ class Figure_Canvas(FigureCanvas):
             return
 
         x_values = np.arange(len(labels), dtype=float)
-        colors = plt.get_cmap('tab10')(np.linspace(0.0, 1.0, max(2, len(series))))
+        colors = chart.peak_colors(len(series))
         lines = []
         for index, (name, values) in enumerate(series.items()):
             values = np.asarray(values, dtype=float)
@@ -849,7 +856,7 @@ class Figure_Canvas(FigureCanvas):
         self.axes.set_xticklabels(labels, rotation=35, ha='right')
         self.axes.set_xlim(-0.35, max(0.35, len(labels) - 0.65))
         self.axes.set_xlabel('File')
-        self.axes.set_ylabel(r'Peak resistance / $\Omega$')
+        self.axes.set_ylabel('Peak resistance / Ω')
         if y_lim is not None:
             ymin, ymax = y_lim
             auto_ymin, auto_ymax = self.axes.get_ylim()
@@ -857,8 +864,7 @@ class Figure_Canvas(FigureCanvas):
                 auto_ymin if ymin is None else float(ymin),
                 auto_ymax if ymax is None else float(ymax),
             )
-        self.axes.grid(True, axis='y', linestyle='--', alpha=0.3)
-        self.axes.legend(frameon=False, fontsize=10, loc='best')
+        self._legend()
         self._peak_comparison_lines = lines
         self._peak_comparison_labels = labels
         self.figure.subplots_adjust(bottom=0.22)
@@ -919,8 +925,8 @@ class Figure_Canvas(FigureCanvas):
         if xs_min is None or xs_max is None or not ymins or not ymaxs:
             return
 
-        self.axes.set_xlabel(r'$\tau/s$')
-        self.axes.set_ylabel(r'$\gamma( \tau)/\Omega$')
+        self.axes.set_xlabel('τ / s')
+        self.axes.set_ylabel('γ(τ) / Ω')
         self.axes.set_xlim([xs_min, xs_max])
 
         auto_ymin = min(ymins)
@@ -942,6 +948,9 @@ class Figure_Canvas(FigureCanvas):
     def Score(self, entry):  # plot the EIS score
 
         if entry.method != 'BHT':
+            self.axes.text(0.5, 0.5, 'Run Hilbert Transform to view EIS scores.',
+                           ha='center', va='center', color='#566479', transform=self.axes.transAxes)
+            self.axes.set_axis_off()
             return
 
         else:  # for BHT method
@@ -954,15 +963,15 @@ class Figure_Canvas(FigureCanvas):
             x = np.arange(6)  # the label locations
             width = 0.35  # the width of the bars
 
-            self.axes.bar(x - width / 2, Re_part * 100, width, label='Re part', color='blue')
-            self.axes.bar(x + width / 2, Im_part * 100, width, label='Im part', color='black')
-            self.axes.plot([-0.5, 5.5], [100, 100], '--k')
+            self.axes.bar(x - width / 2, Re_part * 100, width, label='Re part', color=chart.BLUE)
+            self.axes.bar(x + width / 2, Im_part * 100, width, label='Im part', color=chart.ORANGE)
+            self.axes.plot([-0.5, 5.5], [100, 100], '--', color='#8494A9', linewidth=1)
 
-            self.axes.legend(frameon=False, fontsize=15)
+            self._legend()
             self.axes.set_ylim([0, 125])
             self.axes.set_xlim([-0.5, 5.5])
             self.axes.set_xticks(x)
             self.axes.set_xticklabels(
                 (r'$s_{1\sigma}$', r'$s_{2\sigma}$', r'$s_{3\sigma}$', r'$s_{\mu}$', r'$s_{\rm HD}$', r'$s_{\rm JSD}$'))
             self.axes.set_yticks([0, 50, 100])
-            self.axes.set_ylabel(r'$\rm Scores (\%)$')
+            self.axes.set_ylabel('Scores / %')

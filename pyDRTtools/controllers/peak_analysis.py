@@ -20,6 +20,7 @@ class PeakSettingsDialog(QtWidgets.QDialog):
     def __init__(self, parent, spec, editing=False):
         super().__init__(parent)
         self.setWindowTitle('Peak Settings' if editing else 'Add Peak')
+        self.setMinimumWidth(420)
         self.setModal(True)
         self._spec = dict(spec or {})
 
@@ -32,6 +33,8 @@ class PeakSettingsDialog(QtWidgets.QDialog):
         layout.addWidget(note)
 
         form = QtWidgets.QFormLayout()
+        form.setVerticalSpacing(9)
+        form.setHorizontalSpacing(14)
         self.name_edit = QtWidgets.QLineEdit(str(self._spec.get('name', 'Peak')), self)
         form.addRow('Peak name', self.name_edit)
 
@@ -1671,9 +1674,10 @@ class PeakAnalysisControllerMixin:
     def _on_peak_comparison_motion(self, event):
         """Show file, peak name, and resistance for the nearest plotted point."""
         canvas = getattr(self, '_peak_comp_canvas', None)
-        if canvas is None or getattr(event, 'inaxes', None) is not canvas.axes:
-            self._peak_comp_hover_last = None
-            QtWidgets.QToolTip.hideText()
+        if canvas is None:
+            return
+        if event.inaxes is not canvas.axes:
+            canvas.readout.hide()
             return
         ex, ey = getattr(event, 'x', None), getattr(event, 'y', None)
         if ex is None or ey is None:
@@ -1696,10 +1700,8 @@ class PeakAnalysisControllerMixin:
             if best is None or candidate[0] < best[0]:
                 best = candidate
 
-        if best is None or best[0] > 10.0 ** 2:
-            if self._peak_comp_hover_last is not None:
-                self._peak_comp_hover_last = None
-                QtWidgets.QToolTip.hideText()
+        if best is None or best[0] > (10 * canvas.device_pixel_ratio) ** 2:
+            canvas.readout.hide()
             return
 
         _, line, index = best
@@ -1707,15 +1709,9 @@ class PeakAnalysisControllerMixin:
         labels = list(getattr(canvas, '_peak_comparison_labels', []) or [])
         file_name = labels[index] if index < len(labels) else f'File {index + 1}'
         resistance = float(line.get_ydata()[index])
-        tag = (peak_name, index)
-        if self._peak_comp_hover_last == tag:
-            return
-        self._peak_comp_hover_last = tag
-        QtWidgets.QToolTip.showText(
-            QtGui.QCursor.pos(),
-            f'File: {file_name}\nPeak: {peak_name}\nResistance: {resistance:.6g} ohm',
-            self,
-        )
+        canvas.readout.present(event, file_name, [
+            ("Peak", peak_name), ("Resistance", f"{resistance:.6g} Ω"),
+        ])
 
     def _plot_peak_comparison(self):
         keys = self._peak_analyzed_keys()
